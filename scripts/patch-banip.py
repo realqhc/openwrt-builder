@@ -99,14 +99,40 @@ R5_NEW_PICK = r'''			function pick_ip(s, mode, m, res, c, pre, last) {
 			}
 '''
 
-R5_NORMALIZE = r'''				$0 = gensub(/(^|[^A-Fa-f0-9:])::[Ff]{4}:(([0-9]{1,3}\.){3}[0-9]{1,3})/, "\\1\\2", "g", $0)
-				sub(/\]:[0-9]+/, "]", $0)
+MAPPED_IPV4 = r'''				$0 = gensub(/(^|[^A-Fa-f0-9:])::[Ff]{4}:(([0-9]{1,3}\.){3}[0-9]{1,3})/, "\\1\\2", "g", $0)
+'''
+
+STRIP_BRACKETS = r'''				sub(/\]:[0-9]+/, "]", $0)
 				gsub(/[<>[\]]/, "", $0)
 '''
 
-R5_NEW_NORMALIZE = r'''				$0 = gensub(/(^|[^A-Fa-f0-9:])::[Ff]{4}:(([0-9]{1,3}\.){3}[0-9]{1,3})/, "\\1\\2", "g", $0)
-				gsub(/[<>]/, " ", $0)
+STRIP_ANGLE_BRACKETS = r'''				gsub(/[<>]/, " ", $0)
 '''
+
+R5_NORMALIZE = MAPPED_IPV4 + STRIP_BRACKETS
+R5_NEW_NORMALIZE = MAPPED_IPV4 + STRIP_ANGLE_BRACKETS
+
+
+def with_trailing_boundary(picker: str, condition: str) -> str:
+    return (picker.replace('c, pre, last)', 'c, pre, post, last)')
+            .replace('\t\t\t\t\ts = substr(s, RSTART + RLENGTH)\n',
+                     '\t\t\t\t\tpost = substr(s, RSTART + RLENGTH, 2)\n'
+                     '\t\t\t\t\ts = substr(s, RSTART + RLENGTH)\n')
+            .replace(' || !valid_ip(c)', f' || {condition} || !valid_ip(c)'))
+
+
+# banIP 1.9.2 adds a trailing boundary check and Dropbear address normalization.
+V192_TRAILING = r'post ~ /^[A-Za-z0-9_]/ || (c ~ /\./ && post ~ /^\.[0-9]/)'
+V192_PICK = with_trailing_boundary(R5_PICK, V192_TRAILING)
+# A closing bracket establishes the address boundary. A bare IPv4 address with
+# a port still has a colon immediately after the address, even if we consumed it.
+V192_NEW_PICK = with_trailing_boundary(R5_NEW_PICK, f'(m[1] == "" && ({V192_TRAILING}))').replace(
+    r'sub(/:[0-9]+$/, "", c)', r'if (sub(/:[0-9]+$/, "", c)) post = ":"')
+
+DROPBEAR_NORMALIZE = r'''				$0 = gensub(/\[AF_INET6?\]([^ ]+):[0-9]+/, " \\1", "g", $0)
+'''
+V192_NORMALIZE = MAPPED_IPV4 + DROPBEAR_NORMALIZE + STRIP_BRACKETS
+V192_NEW_NORMALIZE = MAPPED_IPV4 + DROPBEAR_NORMALIZE + STRIP_ANGLE_BRACKETS
 
 
 def patch(tree: Path) -> None:
@@ -119,6 +145,7 @@ def patch(tree: Path) -> None:
         (OLD_PICK, NEW_PICK, OLD_NORMALIZE, ''),
         (OLD_PICK, NEW_PICK, LEGACY_NORMALIZE, ''),
         (R5_PICK, R5_NEW_PICK, R5_NORMALIZE, R5_NEW_NORMALIZE),
+        (V192_PICK, V192_NEW_PICK, V192_NORMALIZE, V192_NEW_NORMALIZE),
     )
     pickers = {block for old, new, _, _ in changes for block in (old, new)}
     normalizers = {block for _, _, old, new in changes for block in (old, new) if block}
@@ -127,7 +154,9 @@ def patch(tree: Path) -> None:
     already_patched = (
         picker_count == 1 and text.count(NEW_BEGIN) == 1 and OLD_BEGIN not in text
         and ((NEW_PICK in text and normalizer_count == 0)
-             or (R5_NEW_PICK in text and R5_NEW_NORMALIZE in text and normalizer_count == 1))
+             or (normalizer_count == 1 and any(
+                 new_picker in text and new_norm in text
+                 for _, new_picker, _, new_norm in changes if new_norm)))
     )
     change = next((entry for entry in changes if entry[0] in text and entry[2] in text), None)
     if not already_patched and (

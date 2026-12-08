@@ -13,6 +13,8 @@ spec.loader.exec_module(module)
 ORIGINAL = (Path(__file__).parent / 'fixtures/banip-log-parser.awk').read_text()
 # Extracted from openwrt/packages at c837db774dd0473b655e272a0829f341a44f2ba7.
 UPSTREAM_R5 = (Path(__file__).parent / 'fixtures/banip-log-parser-r5.awk').read_text()
+# Extracted from openwrt/packages at 3fe8d804b1f9df60e082ce6f3dd09d433384952f.
+UPSTREAM_V192 = (Path(__file__).parent / 'fixtures/banip-log-parser-v192.awk').read_text()
 
 # Synthetic inputs use documentation addresses and link-local zone examples.
 CASES = [
@@ -163,6 +165,29 @@ class BanIPFixTests(unittest.TestCase):
     def test_actual_parser_behavior(self):
         module.patch(self.tree)
         self.check_parser_behavior(CASES)
+
+    def test_v192_parser_and_revision(self):
+        self.source.write_text(UPSTREAM_V192)
+        self.recipe.write_text('PKG_RELEASE:=2\n')
+        module.patch(self.tree)
+        patched = self.source.read_bytes()
+        module.patch(self.tree)
+        self.assertEqual(self.source.read_bytes(), patched)
+        self.assertEqual(self.recipe.read_text(), 'PKG_RELEASE:=3\n')
+
+        cases = [(record, None, None) if first == '::' else (record, first, last)
+                 for record, first, last in CASES]
+        cases.extend([
+            ('peer [AF_INET]192.0.2.15:443 error', '192.0.2.15', '192.0.2.15'),
+            ('peer [AF_INET6]2001:db8::123:443 error', '2001:db8::123', '2001:db8::123'),
+            ('peer [::ffff:192.0.2.15]:443 error', '192.0.2.15', '192.0.2.15'),
+            ('peer 192.0.2.15.example error', '192.0.2.15', '192.0.2.15'),
+            ('peer 192.0.2.15.7 error', None, None),
+            ('peer 192.0.2.15text error', None, None),
+            ('peer [256.0.2.15]:443 error', None, None),
+            ('peer [2001:db8:1]:443 error', None, None),
+        ])
+        self.check_parser_behavior(cases)
 
     def check_parser_behavior(self, cases):
         program = self.source.read_text()
